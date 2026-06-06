@@ -1,0 +1,70 @@
+# ============================================================
+# cloudbuild.yaml — Automatic CI/CD pipeline
+# Triggered on every push to 'main' branch.
+#
+# Pipeline:
+#   1. Build Docker image
+#   2. Push to Artifact Registry
+#   3. Deploy to Cloud Run
+# ============================================================
+
+substitutions:
+  _REGION: us-central1
+  _SERVICE_NAME: smart-notes-api
+  _REPO_NAME: smart-notes                          # Artifact Registry repo name
+  _GCS_BUCKET: ${PROJECT_ID}-smart-notes           # GCS bucket name
+
+steps:
+  # ── Step 1: Build the Docker image ───────────────────────────
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'build'
+    args:
+      - build
+      - --platform=linux/amd64
+      - --tag=$_REGION-docker.pkg.dev/$PROJECT_ID/$_REPO_NAME/$_SERVICE_NAME:$COMMIT_SHA
+      - --tag=$_REGION-docker.pkg.dev/$PROJECT_ID/$_REPO_NAME/$_SERVICE_NAME:latest
+      - .
+
+  # ── Step 2: Push both tags to Artifact Registry ──────────────
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'push-sha'
+    waitFor: ['build']
+    args:
+      - push
+      - $_REGION-docker.pkg.dev/$PROJECT_ID/$_REPO_NAME/$_SERVICE_NAME:$COMMIT_SHA
+
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'push-latest'
+    waitFor: ['build']
+    args:
+      - push
+      - $_REGION-docker.pkg.dev/$PROJECT_ID/$_REPO_NAME/$_SERVICE_NAME:latest
+
+  # ── Step 3: Deploy to Cloud Run ──────────────────────────────
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    id: 'deploy'
+    waitFor: ['push-sha']
+    entrypoint: gcloud
+    args:
+      - run
+      - deploy
+      - $_SERVICE_NAME
+      - --image=$_REGION-docker.pkg.dev/$PROJECT_ID/$_REPO_NAME/$_SERVICE_NAME:$COMMIT_SHA
+      - --platform=managed
+      - --region=$_REGION
+      - --allow-unauthenticated
+      - --service-account=smart-notes-sa@$PROJECT_ID.iam.gserviceaccount.com
+      - --set-env-vars=GCP_PROJECT_ID=$PROJECT_ID,GCP_REGION=$_REGION,GCS_BUCKET_NAME=$_GCS_BUCKET
+      - --memory=512Mi
+      - --cpu=1
+      - --min-instances=0
+      - --max-instances=10
+
+# Store the built image in Artifact Registry
+images:
+  - '$_REGION-docker.pkg.dev/$PROJECT_ID/$_REPO_NAME/$_SERVICE_NAME:$COMMIT_SHA'
+  - '$_REGION-docker.pkg.dev/$PROJECT_ID/$_REPO_NAME/$_SERVICE_NAME:latest'
+
+# Build logs stored in GCS
+options:
+  logging: CLOUD_LOGGING_ONLY

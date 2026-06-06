@@ -1,0 +1,82 @@
+# ============================================================
+# GitHub Actions alternative to Cloud Build triggers.
+# Use this if you prefer to manage CI/CD from GitHub.
+#
+# Setup:
+#   1. Create a GCP Service Account with these roles:
+#      - roles/run.admin
+#      - roles/artifactregistry.writer
+#      - roles/iam.serviceAccountUser
+#   2. Download its JSON key
+#   3. Add it to GitHub Secrets as: GCP_SA_KEY
+#   4. Add your PROJECT_ID as GitHub Secret: GCP_PROJECT_ID
+# ============================================================
+
+name: Deploy to Cloud Run
+
+on:
+  push:
+    branches: [ main ]
+
+env:
+  PROJECT_ID:   ${{ secrets.GCP_PROJECT_ID }}
+  REGION:       us-central1
+  SERVICE_NAME: smart-notes-api
+  REPO_NAME:    smart-notes
+
+jobs:
+  deploy:
+    name: Build & Deploy
+    runs-on: ubuntu-latest
+
+    steps:
+      # ── 1. Checkout code ────────────────────────────────────
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # ── 2. Authenticate with GCP ────────────────────────────
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      # ── 3. Set up gcloud CLI ─────────────────────────────────
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      # ── 4. Configure Docker for Artifact Registry ────────────
+      - name: Configure Docker
+        run: gcloud auth configure-docker ${{ env.REGION }}-docker.pkg.dev --quiet
+
+      # ── 5. Build & push Docker image ─────────────────────────
+      - name: Build and Push Docker image
+        run: |
+          IMAGE="${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.REPO_NAME }}/${{ env.SERVICE_NAME }}"
+          docker build --platform linux/amd64 \
+            -t "$IMAGE:${{ github.sha }}" \
+            -t "$IMAGE:latest" .
+          docker push "$IMAGE:${{ github.sha }}"
+          docker push "$IMAGE:latest"
+
+      # ── 6. Deploy to Cloud Run ───────────────────────────────
+      - name: Deploy to Cloud Run
+        run: |
+          IMAGE="${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.REPO_NAME }}/${{ env.SERVICE_NAME }}:${{ github.sha }}"
+          gcloud run deploy ${{ env.SERVICE_NAME }} \
+            --image="$IMAGE" \
+            --platform=managed \
+            --region=${{ env.REGION }} \
+            --allow-unauthenticated \
+            --service-account=smart-notes-sa@${{ env.PROJECT_ID }}.iam.gserviceaccount.com \
+            --set-env-vars="GCP_PROJECT_ID=${{ env.PROJECT_ID }},GCP_REGION=${{ env.REGION }},GCS_BUCKET_NAME=${{ env.PROJECT_ID }}-smart-notes" \
+            --memory=512Mi \
+            --min-instances=0 \
+            --max-instances=10
+
+      # ── 7. Print the deployed URL ────────────────────────────
+      - name: Get Service URL
+        run: |
+          URL=$(gcloud run services describe ${{ env.SERVICE_NAME }} \
+            --region=${{ env.REGION }} \
+            --format='value(status.url)')
+          echo "✅ Deployed: $URL"
